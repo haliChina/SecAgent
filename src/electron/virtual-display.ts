@@ -12,7 +12,7 @@ import { promisify } from "node:util";
 import os from "node:os";
 import fs from "node:fs";
 import { app } from "electron";
-import { driverPackCandidates, findDriverPackInf, isVirtualDisplayDescription, parseEnumDevicesOutput, parseEnumDriversOutput, type EnumeratedDisplayDevice } from "./virtual-display-pure.js";
+import { driverPackCandidates, findDriverPackInf, isRecoverableDeviceStatus, isVirtualDisplayDescription, parseEnumDevicesOutput, parseEnumDriversOutput, type EnumeratedDisplayDevice } from "./virtual-display-pure.js";
 
 const run = promisify(execFile);
 
@@ -96,7 +96,9 @@ export async function installVirtualDisplayDriver(): Promise<void> {
 /** 恢复未启动的虚拟屏设备：Disabled→/enable；Disconnected→/restart。
  * 两者都试（先 enable 后 restart），成功与否由下一次 status 判定。 */
 export async function reviveVirtualDisplayDevices(): Promise<number> {
-  const devices = (await enumDisplayDevices()).filter((device) => isVirtualDisplayDescription(device.description) && device.status !== "Started");
+  /* R105 HIGH-4：恢复只对明确识别为 Disabled / Disconnected 的设备生效——
+   * Unknown（含未收录语种的状态原文）不进恢复队列。 */
+  const devices = (await enumDisplayDevices()).filter((device) => isVirtualDisplayDescription(device.description) && isRecoverableDeviceStatus(device.status));
   let revived = 0;
   for (const device of devices) {
     if (device.status === "Disabled") {

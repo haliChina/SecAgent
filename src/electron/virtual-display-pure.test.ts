@@ -35,3 +35,78 @@ test("驱动包探测：按 UI 文案放到 LOCALAPPDATA 必须认到；不放�
   const fallbackOnly = findDriverPackInf(candidates, (candidate) => candidate.startsWith("/opt/"));
   assert.equal(fallbackOnly, infPath(fallbackDir("/opt/app/resources")));
 });
+
+/* R105 HIGH-4：pnputil 输出随系统语言本地化，中文 Windows 上英文标签解析
+   恒为空。以下夹具逐字取自真机输出样本，不许猜译：
+   - /enum-devices：kitsuneMori96/Program archive/misc/usb-devices-report.txt
+     （中文 Windows 233 台设备实测报告，含 GameViewer 虚拟屏）；
+   - /enum-drivers：Chunyu33/light-c driver_cleanup 真机样本（「发布名称 : 」
+     冒号前带空格变体）与 3z9w/3z9wopt 真机解析记录（Win10 旧代「已发布名称」）。 */
+test("中文真机样本 /enum-devices：虚拟屏已启动/已禁用识别，问题状态不误吞", async () => {
+  const { parseEnumDevicesOutput, isRecoverableDeviceStatus } = await import("./virtual-display-pure.js");
+  const stdout = [
+    "Microsoft PnP 工具",
+    "",
+    "实例 ID:                ROOT\\DISPLAY\\0000",
+    "设备描述:         GameViewer Virtual Display Adapter",
+    "类名:                 Display",
+    "类 GUID:                 {4d36e968-e325-11ce-bfc1-08002be10318}",
+    "制造商名称:          GameViewer",
+    "状态:                     已启动",
+    "驱动程序名称:                oem63.inf",
+    "",
+    "实例 ID:                {5d624f94-8850-40c3-a3fa-a4fd2080baf3}\\vwifimp_wfd\\4&329b8096&0&12",
+    "设备描述:         Microsoft Wi-Fi Direct Virtual Adapter #2",
+    "类名:                 Net",
+    "类 GUID:                 {4d36e972-e325-11ce-bfc1-08002be10318}",
+    "制造商名称:          Microsoft",
+    "状态:                     已禁用",
+    "驱动程序名称:                netvwifimp.inf",
+    "",
+    "实例 ID:                PCI\\VEN_8086&DEV_06ED\\3&11583659&0&A2",
+    "设备描述:         Nahimic",
+    "类名:                 MEDIA",
+    "状态:                     问题",
+    "问题代码:               10 (0x0A) [CM_PROB_FAILED_START]",
+    "问题状态:             0x80000011",
+    "驱动程序名称:                oem28.inf",
+  ].join("\r\n");
+  const devices = parseEnumDevicesOutput(stdout);
+  assert.equal(devices.length, 3);
+  assert.equal(devices[0].description, "GameViewer Virtual Display Adapter");
+  assert.equal(devices[0].status, "Started");
+  assert.equal(devices[1].status, "Disabled");
+  assert.equal(devices[2].status, "问题");
+  assert.equal(isRecoverableDeviceStatus(devices[0].status), false);
+  assert.equal(isRecoverableDeviceStatus(devices[1].status), true);
+  assert.equal(isRecoverableDeviceStatus(devices[2].status), false);
+});
+
+test("中文真机样本 /enum-drivers：发布名称/原始名称（含冒号前空格与 Win10 旧代标签）", async () => {
+  const { parseEnumDriversOutput } = await import("./virtual-display-pure.js");
+  const stdout = [
+    "Microsoft PnP 工具",
+    "发布名称 : oem42.inf",
+    "原始名称 : example.inf",
+    "提供程序名称 : Example Provider",
+    "类名 : System",
+    "",
+    "已发布名称:            oem7.inf",
+    "原始名称:            vdd.inf",
+  ].join("\r\n");
+  const drivers = parseEnumDriversOutput(stdout);
+  assert.equal(drivers.length, 2);
+  assert.equal(drivers[0].publishedName, "oem42.inf");
+  assert.equal(drivers[0].originalName, "example.inf");
+  assert.equal(drivers[1].publishedName, "oem7.inf");
+  assert.equal(drivers[1].originalName, "vdd.inf");
+});
+
+test("恢复队列准入：仅 Disabled/Disconnected 生效，Unknown 不进队列", async () => {
+  const { isRecoverableDeviceStatus } = await import("./virtual-display-pure.js");
+  assert.equal(isRecoverableDeviceStatus("Disabled"), true);
+  assert.equal(isRecoverableDeviceStatus("Disconnected"), true);
+  for (const status of ["Started", "Unknown", "已启动", "已停止", "问题", "", "Stopped"]) {
+    assert.equal(isRecoverableDeviceStatus(status), false, status);
+  }
+});

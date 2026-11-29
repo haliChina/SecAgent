@@ -21,6 +21,36 @@ export function isVirtualDisplayDescription(description: string): boolean {
   return VIRTUAL_DISPLAY_PATTERNS.some((pattern) => lower.includes(pattern));
 }
 
+/* pnputil 输出随系统语言本地化——目标用户是中文 Windows，只认英文标签会导致
+   设备列表恒空、installed 恒 false。标签/状态值均取自真机输出样本，不许猜：
+   - 中文 /enum-devices（233 台设备实测报告 kitsuneMori96/Program 与蓝牙枚举
+     样本 caucy2026/kemi-bt-board）：实例 ID / 设备描述 / 状态（已启动、已停止、
+     已禁用、问题）/ 驱动程序名称；中文输出还存在「发布名称 : 」这类冒号前带
+     空格的写法（Chunyu33/light-c 真机样本），因此标签与冒号间允许空白。
+   - Disconnected 的中文译文未在真机核实——保持不映射（Unknown 语义），解析
+     层绝不猜译。 */
+const ENUM_DEVICES_LABELS = {
+  instanceId: /^(?:Instance ID|实例 ID)\s*:\s*(.+)$/,
+  description: /^(?:Device Description|设备描述)\s*:\s*(.+)$/,
+  status: /^(?:Status|状态)\s*:\s*(.+)$/,
+};
+/** 真机样本证实过的状态值 → 逻辑态；其余（已停止/问题/未收录语种）原样保留。 */
+const DEVICE_STATUS_ALIASES: Record<string, string> = {
+  "started": "Started",
+  "已启动": "Started",
+  "disabled": "Disabled",
+  "已禁用": "Disabled",
+};
+function normalizeDeviceStatus(status: string): string {
+  return DEVICE_STATUS_ALIASES[status.trim().toLowerCase()] ?? status;
+}
+
+/** 恢复队列准入（R105 HIGH-4）：只收明确识别为 Disabled / Disconnected 的设备；
+ *  Unknown / 未收录语种的状态原文一律不进队列（宁可不恢复，不可误操作）。 */
+export function isRecoverableDeviceStatus(status: string): boolean {
+  return status === "Disabled" || status === "Disconnected";
+}
+
 /** R105 HIGH-3：驱动包目录统一为 %LOCALAPPDATA%\SecAgent\vdd（用户可写、升级不丢）。
  *  旧版打包进安装目录 resources/vdd 只作兼容回落（有就认、没有不报错、不强制）。 */
 export function driverPackCandidates(localAppData: string | undefined, home: string, fallbackRoot: string | null): string[] {
@@ -48,25 +78,27 @@ export function parseEnumDevicesOutput(stdout: string): EnumeratedDisplayDevice[
   let description = "";
   let status = "";
   const flush = () => {
-    if (instanceId && description) devices.push({ instanceId, description, status: status || "Unknown" });
+    if (instanceId && description) devices.push({ instanceId, description, status: status ? normalizeDeviceStatus(status) : "Unknown" });
     instanceId = "";
     description = "";
     status = "";
   };
   for (const line of stdout.split(/\r?\n/)) {
     const trimmed = line.trim();
-    const idMatch = /^Instance ID:\s+(.+)$/.exec(trimmed);
-    if (idMatch) { flush(); instanceId = idMatch[1]; continue; }
-    const descMatch = /^Device Description:\s+(.+)$/.exec(trimmed);
-    if (descMatch) { description = descMatch[1]; continue; }
-    const statusMatch = /^Status:\s+(.+)$/.exec(trimmed);
-    if (statusMatch) { status = statusMatch[1]; continue; }
+    const idMatch = ENUM_DEVICES_LABELS.instanceId.exec(trimmed);
+    if (idMatch) { flush(); instanceId = idMatch[1].trim(); continue; }
+    const descMatch = ENUM_DEVICES_LABELS.description.exec(trimmed);
+    if (descMatch) { description = descMatch[1].trim(); continue; }
+    const statusMatch = ENUM_DEVICES_LABELS.status.exec(trimmed);
+    /* 问题状态: / Problem Status: 以别的字开头，锚定表达式天然不误吞。 */
+    if (statusMatch) { status = statusMatch[1].trim(); continue; }
   }
   flush();
   return devices;
 }
 
-/** pnputil /enum-drivers 输出 → 第三方驱动清单（卸载按 oem inf 反查）。 */
+/** pnputil /enum-drivers 输出 → 第三方驱动清单（卸载按 oem inf 反查）。
+ *  中文标签：发布名称（Win11；Win10 旧版为 已发布名称）/ 原始名称（真机样本）。 */
 export function parseEnumDriversOutput(stdout: string): Array<{ publishedName: string; originalName: string }> {
   const drivers: Array<{ publishedName: string; originalName: string }> = [];
   let current: { publishedName?: string; originalName?: string } = {};
@@ -74,15 +106,17 @@ export function parseEnumDriversOutput(stdout: string): Array<{ publishedName: s
     if (current.publishedName) drivers.push({ publishedName: current.publishedName, originalName: current.originalName || "" });
     current = {};
   };
+  const published = /^(?:Published Name|发布名称|已发布名称)\s*:\s*(.+)$/;
+  const original = /^(?:Original Name|原始名称)\s*:\s*(.+)$/;
   for (const line of stdout.split(/\r?\n/)) {
     const trimmed = line.trim();
-    const published = /^Published Name:\s+(.+)$/.exec(trimmed);
-    const original = /^Original Name:\s+(.+)$/.exec(trimmed);
-    if (published) {
+    const publishedMatch = published.exec(trimmed);
+    const originalMatch = original.exec(trimmed);
+    if (publishedMatch) {
       flush();
-      current.publishedName = published[1];
+      current.publishedName = publishedMatch[1].trim();
     }
-    if (original) current.originalName = original[1];
+    if (originalMatch) current.originalName = originalMatch[1].trim();
   }
   flush();
   return drivers;
