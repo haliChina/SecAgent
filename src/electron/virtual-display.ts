@@ -12,7 +12,7 @@ import { promisify } from "node:util";
 import os from "node:os";
 import fs from "node:fs";
 import { app } from "electron";
-import { driverPackCandidates, findDriverPackInf, isRecoverableDeviceStatus, isVirtualDisplayDescription, parseEnumDevicesOutput, parseEnumDriversOutput, type EnumeratedDisplayDevice } from "./virtual-display-pure.js";
+import { driverPackCandidates, findDriverPackInf, isPublishedDriverName, isRecoverableDeviceStatus, isVirtualDisplayDescription, parseEnumDevicesOutput, parseEnumDriversOutput, pnputilElevatedCommand, type EnumeratedDisplayDevice } from "./virtual-display-pure.js";
 
 const run = promisify(execFile);
 
@@ -50,9 +50,10 @@ async function enumDrivers(): Promise<Array<{ publishedName: string; originalNam
   }
 }
 
-/** 提权执行 pnputil（UAC 弹窗由用户确认）。 */
+/** 提权执行 pnputil（UAC 弹窗由用户确认）。命令构造见 pure 层
+ *  pnputilElevatedCommand——R105 HIGH-5 修正 -ArgumentList 传参转义。 */
 function elevatedPnputil(args: string[]): Promise<void> {
-  const command = `Start-Process -Verb RunAs -Wait -FilePath pnputil -ArgumentList ${JSON.stringify(args.map((a) => `"${a}"`).join(","))}`;
+  const command = pnputilElevatedCommand(args);
   return new Promise((resolve, reject) => {
     execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { windowsHide: true, timeout: 120000 }, (error) => {
       if (error) reject(new Error(`提权执行失败（用户取消 UAC 或超时）：${error.message}`));
@@ -109,14 +110,16 @@ export async function reviveVirtualDisplayDevices(): Promise<number> {
   return revived;
 }
 
-/** 卸载虚拟屏驱动：按 Original Name=vdd.inf 反查 oem inf 逐个删（尽力而为）。 */
+/** 卸载虚拟屏驱动：按 Original Name=vdd.inf 反查 oem inf 逐个删（尽力而为）。
+ *  R105 HIGH-5：publishedName 必须形如 oem<数字>.inf 才执行删除——只删对应的
+ *  驱动包，不再按 vdd.inf 全删 + /force。 */
 export async function uninstallVirtualDisplayDriver(): Promise<number> {
   const drivers = await enumDrivers();
-  const targets = drivers.filter((driver) => /vdd\.inf$/i.test(driver.originalName));
+  const targets = drivers.filter((driver) => /vdd\.inf$/i.test(driver.originalName) && isPublishedDriverName(driver.publishedName));
   let removed = 0;
   for (const target of targets) {
     try {
-      await elevatedPnputil(["/delete-driver", target.publishedName, "/uninstall", "/force"]);
+      await elevatedPnputil(["/delete-driver", target.publishedName, "/uninstall"]);
       removed += 1;
     } catch { /* 幽灵设备/已被清理——继续下一个 */ }
   }

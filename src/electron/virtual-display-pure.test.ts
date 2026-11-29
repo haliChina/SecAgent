@@ -110,3 +110,63 @@ test("恢复队列准入：仅 Disabled/Disconnected 生效，Unknown 不进队�
     assert.equal(isRecoverableDeviceStatus(status), false, status);
   }
 });
+
+/* R105 HIGH-5：提权命令构造。旧实现 JSON.stringify 的 \" / \\ 转义在 PS 双引号
+   字符串里不生效（含反斜杠/空格的路径与实例 ID 会被改写或提前截断），且
+   -ArgumentList 收到的是一个 JSON 字符串而非数组。新构造可往返验证。 */
+function splitPowerShellSingleQuotedList(payload: string): string[] {
+  const elements: string[] = [];
+  let index = 0;
+  while (index < payload.length) {
+    if (payload[index] === ",") { index += 1; continue; }
+    if (payload[index] !== "'") throw new Error(`非单引号元素 @${index}: ${payload.slice(index, index + 8)}`);
+    let content = "";
+    index += 1;
+    for (;;) {
+      if (index >= payload.length) throw new Error("单引号字面量未闭合");
+      if (payload[index] === "'") {
+        if (payload[index + 1] === "'") { content += "'"; index += 2; continue; }
+        index += 1;
+        break;
+      }
+      content += payload[index];
+      index += 1;
+    }
+    elements.push(content);
+  }
+  return elements;
+}
+
+test("提权命令：含反斜杠/空格/中文的参数原样到达 pnputil（往返验证）", async () => {
+  const { pnputilElevatedCommand } = await import("./virtual-display-pure.js");
+  const args = ["/add-driver", "C:\\Users\\教 师\\AppData\\Local\\SecAgent\\vdd\\vdd.inf", "/install"];
+  const command = pnputilElevatedCommand(args);
+  assert.equal(command,
+    "Start-Process -Verb RunAs -Wait -FilePath pnputil -ArgumentList '\"/add-driver\"','\"C:\\Users\\教 师\\AppData\\Local\\SecAgent\\vdd\\vdd.inf\"','\"/install\"'");
+  const payload = command.slice(command.indexOf("-ArgumentList ") + "-ArgumentList ".length);
+  const elements = splitPowerShellSingleQuotedList(payload);
+  assert.deepEqual(elements, args.map((arg) => `"${arg}"`), "反斜杠/空格/中文不得被改写");
+  assert.deepEqual(elements.map((element) => element.slice(1, -1)), args, "去掉预引号后与原参数逐字节一致");
+});
+
+test("提权命令：实例 ID 与单引号参数正确转义，双引号直接拒绝", async () => {
+  const { pnputilElevatedCommand, pnputilElevatedArgumentElement } = await import("./virtual-display-pure.js");
+  const args = ["/enable-device", "@ROOT\\DISPLAY\\0000", "/delete-driver", "C:\\U'ser\\vdd.inf"];
+  const command = pnputilElevatedCommand(args);
+  const payload = command.slice(command.indexOf("-ArgumentList ") + "-ArgumentList ".length);
+  const elements = splitPowerShellSingleQuotedList(payload);
+  assert.deepEqual(elements, args.map((arg) => `"${arg}"`), "反斜杠/空格/单引号不得被改写");
+  assert.deepEqual(elements.map((element) => element.slice(1, -1)), args, "去掉预引号后与原参数逐字节一致");
+  /* '' 翻倍出现在命令字面量里；解析后的值应还原为单个单引号（上面已验证）。 */
+  assert.match(command, /'"C:\\U''ser\\vdd\.inf"'/, "单引号按 PS 规则翻倍");
+  assert.throws(() => pnputilElevatedArgumentElement('a"b'), /双引号/);
+});
+
+test("卸载目标校验：只认 oem<数字>.inf 发布名", async () => {
+  const { isPublishedDriverName } = await import("./virtual-display-pure.js");
+  assert.equal(isPublishedDriverName("oem12.inf"), true);
+  assert.equal(isPublishedDriverName("OEM34.INF"), true);
+  for (const name of ["vdd.inf", "oem.inf", "oemabc.inf", "oem12", "oem12.inf.bak", "", "oem12x.inf"]) {
+    assert.equal(isPublishedDriverName(name), false, name);
+  }
+});

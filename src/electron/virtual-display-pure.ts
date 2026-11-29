@@ -51,6 +51,37 @@ export function isRecoverableDeviceStatus(status: string): boolean {
   return status === "Disabled" || status === "Disconnected";
 }
 
+/* R105 HIGH-5：提权命令构造（纯函数，node --test 可测）。
+ * 旧实现 `JSON.stringify(args.map(a => `"${a}"`).join(","))` 的问题：
+ *  1. JSON.stringify 会把反斜杠翻倍（C:\x → "C:\\x"）、把内嵌引号转成 \"，
+ *     而 PowerShell 双引号字符串里反斜杠是普通字符、双引号也无法用 \" 转义
+ *     （会被提前终止），路径与实例 ID 到达 pnputil 时已被改写或截断；
+ *  2. -ArgumentList 收到的是「一个 JSON 字符串」而不是 PowerShell 数组。
+ * 修正：每个元素自带成对双引号（Start-Process 把数组以空格拼接交给原生
+ * 进程，含空格的路径/实例 ID 必须预引号），再以单引号字面量嵌入 -Command——
+ * PS 单引号字符串除 '' → ' 外没有任何转义，反斜杠/空格/中文原样保留。 */
+
+/** PowerShell 单引号字符串字面量。 */
+function powerShellSingleQuoted(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+/** -ArgumentList 单个元素：内容为带成对双引号的原始参数。 */
+export function pnputilElevatedArgumentElement(value: string): string {
+  if (value.includes('"')) throw new Error(`pnputil 参数不能包含双引号：${value}`);
+  return powerShellSingleQuoted(`"${value}"`);
+}
+
+/** 完整提权命令（-Verb RunAs 弹 UAC，-Wait 等待完成）。 */
+export function pnputilElevatedCommand(args: string[]): string {
+  return `Start-Process -Verb RunAs -Wait -FilePath pnputil -ArgumentList ${args.map(pnputilElevatedArgumentElement).join(",")}`;
+}
+
+/** 卸载目标校验：只认 pnputil /enum-drivers 报告的 oem<数字>.inf 发布名。 */
+export function isPublishedDriverName(name: string): boolean {
+  return /^oem\d+\.inf$/i.test(name);
+}
+
 /** R105 HIGH-3：驱动包目录统一为 %LOCALAPPDATA%\SecAgent\vdd（用户可写、升级不丢）。
  *  旧版打包进安装目录 resources/vdd 只作兼容回落（有就认、没有不报错、不强制）。 */
 export function driverPackCandidates(localAppData: string | undefined, home: string, fallbackRoot: string | null): string[] {
