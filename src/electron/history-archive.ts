@@ -19,6 +19,11 @@ export const HISTORY_EXPORT_VERSION = 1;
 const MANIFEST = "manifest.json";
 const INDEX = "session_index.json";
 
+/* R105 HIGH-1：id 会拼进 sessions/<id>/ 目录，delete() 还会按该目录递归删除——
+   含路径分隔符的 id（../../evil、绝对路径）可在工作区外建目录/删目录。
+   只接受安全字符集；索引层任一 id 不合规 → 整包失败，不许只跳过继续导。 */
+const SAFE_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+
 export interface HistoryArchiveStats { sessions: number; messages: number; }
 
 function entryToJson(zip: AdmZip, name: string): Record<string, unknown> {
@@ -68,7 +73,7 @@ export function readHistoryArchive(zipPath: string): SessionData[] {
   const seen = new Set<string>();
   for (const row of rows) {
     const id = (row as Record<string, unknown>).id;
-    if (typeof id !== "string" || !id || seen.has(id)) throw new Error("会话索引含无效或重复的 id");
+    if (typeof id !== "string" || !SAFE_ID_PATTERN.test(id) || seen.has(id)) throw new Error("会话索引含无效或重复的 id");
     seen.add(id);
     ids.push(id);
   }
@@ -86,7 +91,9 @@ function parseSessionJson(zip: AdmZip, id: string): SessionData {
   const messages = Array.isArray(raw.messages) ? raw.messages : [];
   const parsed = messages.map((item): SessionMessage | null => {
     const message = item as Record<string, unknown>;
-    if (typeof message.id !== "string" || (message.role !== "user" && message.role !== "assistant") || typeof message.content !== "string" || typeof message.createdAt !== "string") return null;
+    /* 消息 id 只进 SQLite 不进路径，但同样只收安全字符集；不合规按既有
+       宽容策略丢弃该条消息（meta 级问题才是整包失败）。 */
+    if (typeof message.id !== "string" || !SAFE_ID_PATTERN.test(message.id) || (message.role !== "user" && message.role !== "assistant") || typeof message.content !== "string" || typeof message.createdAt !== "string") return null;
     const clean: SessionMessage = { id: message.id, role: message.role, content: message.content, createdAt: message.createdAt };
     if (Array.isArray(message.attachments)) clean.attachments = message.attachments as SessionMessage["attachments"];
     if (Array.isArray(message.toolCalls)) clean.toolCalls = message.toolCalls as SessionMessage["toolCalls"];

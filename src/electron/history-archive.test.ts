@@ -92,3 +92,83 @@ test("宽容解析：坏消息行丢弃不阻断，容器字段坏整包失败",
     assert.throws(() => readHistoryArchive(zipPath2), /元数据无效/);
   } finally { closeSessionDb(dir); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+/* R105 HIGH-1 回归：id 拼进 sessions/<id>/ 目录并被 delete() 递归删除，
+   路径形 id 可在工作区外建目录/删目录——解析入口必须整包拒绝。 */
+function idsafe(id: string): string {
+  return id.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 40) || "id";
+}
+
+function writeArchiveWithIds(target: string, ids: string[]): void {
+  const zip = new AdmZip();
+  zip.addFile("manifest.json", Buffer.from(JSON.stringify({ export_format_version: HISTORY_EXPORT_VERSION, app: "SecAgent" }), "utf8"));
+  zip.addFile("session_index.json", Buffer.from(JSON.stringify({ sessions: ids.map((id) => ({ id, title: "导入会话", updatedAt: "2026-11-29T03:00:00.000Z" })) }), "utf8"));
+  for (const id of ids) {
+    zip.addFile(`sessions/${id}.json`, Buffer.from(JSON.stringify({
+      meta: { id, title: "导入会话", createdAt: "2026-11-29T03:00:00.000Z", updatedAt: "2026-11-29T03:00:00.000Z" },
+      messages: [{ id: "0f0e0d0c-1111-4222-8333-444455556666", role: "user", content: "你好", createdAt: "2026-11-29T03:00:00.000Z" }],
+    }), "utf8"));
+  }
+  zip.writeZip(target);
+}
+
+test("路径形会话 id（../../、../、绝对路径）整包失败，工作区外无新目录、原数据不动", () => {
+  const { store, dir } = tempStore();
+  try {
+    const workspace = dir;
+    const sessionsRoot = path.join(workspace, "sessions");
+    store.create("原有会话");
+    const before = fs.readdirSync(sessionsRoot).sort();
+    for (const id of ["../../evil-escaped", "../evil-escaped", "C:\\evil", "/etc/evil", "a/b"]) {
+      const zipPath = path.join(dir, `bad-${idsafe(id)}.zip`);
+      writeArchiveWithIds(zipPath, [id]);
+      assert.throws(() => readHistoryArchive(zipPath), /无效或重复/);
+      /* sessions/<id> 向上跳两级恰落在 workspace 外层——绝不允许出现逃逸目录。 */
+      assert.equal(fs.existsSync(path.join(path.dirname(workspace), "evil-escaped")), false, id);
+      assert.equal(store.list().length, 1, id);
+    }
+    assert.deepEqual(fs.readdirSync(sessionsRoot).sort(), before);
+  } finally { closeSessionDb(dir); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("消息 id 含路径字符的条目被丢弃，其余消息保留", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "secagent-history-"));
+  try {
+    const zip = new AdmZip();
+    zip.addFile("manifest.json", Buffer.from(JSON.stringify({ export_format_version: HISTORY_EXPORT_VERSION }), "utf8"));
+    zip.addFile("session_index.json", Buffer.from(JSON.stringify({ sessions: [{ id: "ok-session_01", title: "t", updatedAt: "2026-11-29T03:00:00.000Z" }] }), "utf8"));
+    zip.addFile("sessions/ok-session_01.json", Buffer.from(JSON.stringify({
+      meta: { id: "ok-session_01", title: "t", createdAt: "2026-11-29T03:00:00.000Z", updatedAt: "2026-11-29T03:00:00.000Z" },
+      messages: [
+        { id: "../../msg", role: "user", content: "坏 id", createdAt: "2026-11-29T03:00:00.000Z" },
+        { id: "0f0e0d0c-1111-4222-8333-444455556666", role: "assistant", content: "好 id", createdAt: "2026-11-29T03:00:00.000Z" }
+      ]
+    }), "utf8"));
+    const zipPath = path.join(dir, "mixed.zip");
+    zip.writeZip(zipPath);
+    const sessions = readHistoryArchive(zipPath);
+    assert.equal(sessions.length, 1);
+    assert.deepEqual(sessions[0].messages.map((message) => message.content), ["好 id"]);
+  } finally { closeSessionDb(dir); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("正常 ZIP（安全字符集 id，含非 UUID 手工 id）导入成功且落盘在工作区内", () => {
+  const { store, dir } = tempStore();
+  try {
+    store.create("原有会话");
+    const zipPath = path.join(dir, "good.zip");
+    const stats: HistoryArchiveStats = exportHistoryArchive(store, zipPath);
+    assert.equal(stats.sessions, 1);
+    const sessions = readHistoryArchive(zipPath);
+    assert.equal(sessions.length, 1);
+    assert.match(sessions[0].meta.id, /^[A-Za-z0-9_-]+$/);
+    store.replaceAllSessions(sessions);
+    assert.equal(store.list().length, 1);
+    assert.equal(fs.existsSync(path.join(dir, "sessions", sessions[0].meta.id)), true);
+    const manual = path.join(dir, "manual.zip");
+    writeArchiveWithIds(manual, ["20261129_export-01"]);
+    store.replaceAllSessions(readHistoryArchive(manual));
+    assert.equal(store.list().length, 1);
+    assert.equal(store.get("20261129_export-01")?.meta.title, "导入会话");
+  } finally { closeSessionDb(dir); fs.rmSync(dir, { recursive: true, force: true }); }
+});
