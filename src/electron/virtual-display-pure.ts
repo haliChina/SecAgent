@@ -14,9 +14,27 @@ const VIRTUAL_DISPLAY_PATTERNS = [
   "idd sample driver", // 微软 IddCx 样例
 ];
 
+import path from "node:path";
+
 export function isVirtualDisplayDescription(description: string): boolean {
   const lower = description.toLowerCase();
   return VIRTUAL_DISPLAY_PATTERNS.some((pattern) => lower.includes(pattern));
+}
+
+/** R105 HIGH-3：驱动包目录统一为 %LOCALAPPDATA%\SecAgent\vdd（用户可写、升级不丢）。
+ *  旧版打包进安装目录 resources/vdd 只作兼容回落（有就认、没有不报错、不强制）。 */
+export function driverPackCandidates(localAppData: string | undefined, home: string, fallbackRoot: string | null): string[] {
+  const primary = path.join(localAppData || path.join(home, "AppData", "Local"), "SecAgent", "vdd");
+  const fallback = fallbackRoot ? path.join(fallbackRoot, "vdd") : null;
+  return fallback && fallback !== primary ? [primary, fallback] : [primary];
+}
+
+/** 按候选顺序找第一个含 vdd.inf 的驱动包目录，返回 vdd.inf 全路径；找不到返回 null。 */
+export function findDriverPackInf(candidates: string[], exists: (candidate: string) => boolean): string | null {
+  for (const candidate of candidates) {
+    if (exists(path.join(candidate, "vdd.inf"))) return path.join(candidate, "vdd.inf");
+  }
+  return null;
 }
 
 /** pnputil /enum-devices /class Display 输出 → 设备三元组（含状态）。

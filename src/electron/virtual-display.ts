@@ -9,10 +9,10 @@
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import path from "node:path";
+import os from "node:os";
 import fs from "node:fs";
 import { app } from "electron";
-import { isVirtualDisplayDescription, parseEnumDevicesOutput, parseEnumDriversOutput, type EnumeratedDisplayDevice } from "./virtual-display-pure.js";
+import { driverPackCandidates, findDriverPackInf, isVirtualDisplayDescription, parseEnumDevicesOutput, parseEnumDriversOutput, type EnumeratedDisplayDevice } from "./virtual-display-pure.js";
 
 const run = promisify(execFile);
 
@@ -61,8 +61,13 @@ function elevatedPnputil(args: string[]): Promise<void> {
   });
 }
 
-function driverPackPath(): string {
-  return path.join(process.resourcesPath || app.getAppPath(), "vdd");
+/** 驱动包查找（R105 HIGH-3）：主路径 %LOCALAPPDATA%\SecAgent\vdd——用户可写、
+ *  升级不丢；旧版安装目录 resources/vdd 只作兼容回落（有就认、没有不报错）。 */
+function driverPackInf(): string | null {
+  return findDriverPackInf(
+    driverPackCandidates(process.env.LOCALAPPDATA, os.homedir(), process.resourcesPath || app.getAppPath()),
+    (candidate) => fs.existsSync(candidate)
+  );
 }
 
 /** 当前虚拟屏状态（设置页/doctor 用）。 */
@@ -77,14 +82,14 @@ export async function getVirtualDisplayStatus(): Promise<VirtualDisplayStatus> {
     installed: active.length > 0,
     inactive,
     devices: active.map((report) => report.description),
-    driverPackaged: fs.existsSync(path.join(driverPackPath(), "vdd.inf")),
+    driverPackaged: driverPackInf() !== null,
   };
 }
 
 /** 安装虚拟屏驱动（UAC 提权 + pnputil /add-driver /install）。 */
 export async function installVirtualDisplayDriver(): Promise<void> {
-  const infPath = path.join(driverPackPath(), "vdd.inf");
-  if (!fs.existsSync(infPath)) throw new Error(`驱动包缺失：${infPath}。请重新安装 SecAgent 或到设置页下载虚拟屏组件。`);
+  const infPath = driverPackInf();
+  if (!infPath) throw new Error(`驱动包缺失：未在 %LOCALAPPDATA%\\SecAgent\\vdd\\ 找到 vdd.inf。请按设置页说明下载 Virtual-Display-Driver，把含 vdd.inf 的目录内容放到该路径后重试（旧版安装在程序目录 resources\\vdd 的驱动也会被识别）。`);
   await elevatedPnputil(["/add-driver", infPath, "/install"]);
 }
 
