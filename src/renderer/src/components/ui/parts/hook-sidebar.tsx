@@ -51,19 +51,27 @@ function branchPath(index: number): string {
   return `M 14 0 V ${y} A 10 10 0 0 0 24 ${y + 10} H 32`;
 }
 
+/** 分组：group 字段开启新组；无 group 的连续条目并入当前段。
+ *  R105 HIGH-2：恢复 R101 逻辑——R102 误加的「last.label !== null」会把
+ *  有标签组之后的第一个无组项拆进新的无标签段（真实调用 15 项 4 组被拆成
+ *  7 段，多个无标签段共享 "_ungrouped" 重复 key，折叠组头只能藏首项）。 */
+export function groupSidebarSections(items: HookSidebarItem[]): { label: string | null; entries: { item: HookSidebarItem; index: number }[] }[] {
+  const sections: { label: string | null; entries: { item: HookSidebarItem; index: number }[] }[] = [];
+  for (const item of items ?? []) {
+    const last = sections.at(-1);
+    if (item.group || !last) sections.push({ label: item.group ?? null, entries: [{ item, index: 0 }] });
+    else last.entries.push({ item, index: last.entries.length });
+  }
+  return sections;
+}
+
 export function HookSidebar({ activeId, items, onSelect }: {
   activeId: string;
   items: HookSidebarItem[];
   onSelect: (id: string) => void;
 }) {
-  const safeItems = items ?? [];
-  /* 分组：group 字段开启新组；无 group 的连续条目并入「通用」段。 */
-  const sections: { label: string | null; entries: { item: HookSidebarItem; index: number }[] }[] = [];
-  for (const item of safeItems) {
-    const last = sections.at(-1);
-    if (item.group || !last || last.label !== null) sections.push({ label: item.group ?? null, entries: [{ item, index: 0 }] });
-    else last.entries.push({ item, index: last.entries.length });
-  }
+  /* 分组：group 字段开启新组；无 group 的连续条目并入当前段（见 groupSidebarSections）。 */
+  const sections = groupSidebarSections(items ?? []);
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
   /* R103：active 项滚入视口——打开设置窗直接定位当前页（此前初始视口底边
      常切在末组头中线，用户报「异常截断」）。nearest：已可见零滚动。 */
